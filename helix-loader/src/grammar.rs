@@ -64,7 +64,7 @@ const BUILD_TARGET: &str = env!("BUILD_TARGET");
 const REMOTE_NAME: &str = "origin";
 
 #[cfg(target_arch = "wasm32")]
-pub fn get_language(name: &str) -> Result<Option<Grammar>> {
+pub fn get_language(_name: &str) -> Result<Option<Grammar>> {
     unimplemented!()
 }
 

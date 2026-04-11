@@ -846,6 +846,13 @@ impl Document {
         &self,
         editor: &Editor,
     ) -> Option<BoxFuture<'static, Result<Transaction, FormatterError>>> {
+        #[cfg(target_os = "wasi")]
+        {
+            let _ = editor;
+            return None;
+        }
+
+        #[cfg(not(target_os = "wasi"))]
         if let Some((fmt_cmd, fmt_args)) = self
             .language_config()
             .and_then(|c| c.formatter.as_ref())

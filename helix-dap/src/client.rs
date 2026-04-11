@@ -13,23 +13,35 @@ use anyhow::anyhow;
 use std::{
     collections::HashMap,
     future::Future,
-    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
+};
+use std::net::SocketAddr;
+#[cfg(not(target_os = "wasi"))]
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    process::Stdio,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader, BufWriter},
-    net::TcpStream,
-    process::{Child, Command},
     sync::mpsc::{channel, unbounded_channel, UnboundedReceiver, UnboundedSender},
     time,
 };
+#[cfg(not(target_os = "wasi"))]
+use tokio::{
+    net::TcpStream,
+    process::{Child, Command},
+};
+
+#[cfg(target_os = "wasi")]
+type DapProcess = ();
+#[cfg(not(target_os = "wasi"))]
+type DapProcess = Child;
 
 #[derive(Debug)]
 pub struct Client {
     id: DebugAdapterId,
-    _process: Option<Child>,
+    _process: Option<DapProcess>,
     server_tx: UnboundedSender<Payload>,
     request_counter: AtomicU64,
     connection_type: Option<ConnectionType>,
@@ -73,7 +85,7 @@ impl Client {
         tx: Box<dyn AsyncWrite + Unpin + Send>,
         err: Option<Box<dyn AsyncBufRead + Unpin + Send>>,
         id: DebugAdapterId,
-        process: Option<Child>,
+        process: Option<DapProcess>,
     ) -> Result<(Self, UnboundedReceiver<(DebugAdapterId, Payload)>)> {
         let (server_rx, server_tx) = Transport::start(rx, tx, err, id);
         let (client_tx, client_rx) = unbounded_channel();
@@ -100,6 +112,7 @@ impl Client {
         Ok((client, client_rx))
     }
 
+    #[cfg(not(target_os = "wasi"))]
     pub async fn tcp(
         addr: std::net::SocketAddr,
         id: DebugAdapterId,
@@ -109,6 +122,15 @@ impl Client {
         Self::streams(Box::new(BufReader::new(rx)), Box::new(tx), None, id, None)
     }
 
+    #[cfg(target_os = "wasi")]
+    pub async fn tcp(
+        _addr: std::net::SocketAddr,
+        _id: DebugAdapterId,
+    ) -> Result<(Self, UnboundedReceiver<(DebugAdapterId, Payload)>)> {
+        Err(Error::Other(anyhow!("DAP TCP transport is not supported on wasi")))
+    }
+
+    #[cfg(not(target_os = "wasi"))]
     pub fn stdio(
         cmd: &str,
         args: Vec<&str>,
@@ -142,6 +164,16 @@ impl Client {
         )
     }
 
+    #[cfg(target_os = "wasi")]
+    pub fn stdio(
+        _cmd: &str,
+        _args: Vec<&str>,
+        _id: DebugAdapterId,
+    ) -> Result<(Self, UnboundedReceiver<(DebugAdapterId, Payload)>)> {
+        Err(Error::Other(anyhow!("DAP stdio transport is not supported on wasi")))
+    }
+
+    #[cfg(not(target_os = "wasi"))]
     async fn get_port() -> Option<u16> {
         Some(
             tokio::net::TcpListener::bind(SocketAddr::new(
@@ -156,10 +188,16 @@ impl Client {
         )
     }
 
+    #[cfg(target_os = "wasi")]
+    async fn get_port() -> Option<u16> {
+        None
+    }
+
     pub fn starting_request_args(&self) -> Option<&Value> {
         self.starting_request_args.as_ref()
     }
 
+    #[cfg(not(target_os = "wasi"))]
     pub async fn tcp_process(
         cmd: &str,
         args: Vec<&str>,
@@ -198,6 +236,16 @@ impl Client {
         }
 
         result
+    }
+
+    #[cfg(target_os = "wasi")]
+    pub async fn tcp_process(
+        _cmd: &str,
+        _args: Vec<&str>,
+        _port_format: &str,
+        _id: DebugAdapterId,
+    ) -> Result<(Self, UnboundedReceiver<(DebugAdapterId, Payload)>)> {
+        Err(Error::Other(anyhow!("DAP process transport is not supported on wasi")))
     }
 
     async fn recv(

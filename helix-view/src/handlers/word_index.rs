@@ -221,6 +221,31 @@ impl WordIndex {
         inner.clear();
     }
 
+    fn apply_event(&self, event: Event) {
+        match event {
+            Event::Insert(text) => {
+                self.add_document(&text);
+            }
+            Event::Update(
+                _doc,
+                Change {
+                    old_text,
+                    text,
+                    changes,
+                    ..
+                },
+            ) => {
+                self.update_document(&old_text, &text, &changes);
+            }
+            Event::Delete(_doc, text) => {
+                self.remove_document(&text);
+            }
+            Event::Clear => {
+                self.clear();
+            }
+        }
+    }
+
     /// Coordinate the indexing of documents.
     ///
     /// This task wraps a MPSC queue and spawns blocking tasks which update the index. Updates
@@ -228,31 +253,18 @@ impl WordIndex {
     /// updates to each document must be applied in-order.
     async fn run(self, mut events: mpsc::UnboundedReceiver<Event>) {
         while let Some(event) = events.recv().await {
-            let this = self.clone();
-            tokio::task::spawn_blocking(move || match event {
-                Event::Insert(text) => {
-                    this.add_document(&text);
-                }
-                Event::Update(
-                    _doc,
-                    Change {
-                        old_text,
-                        text,
-                        changes,
-                        ..
-                    },
-                ) => {
-                    this.update_document(&old_text, &text, &changes);
-                }
-                Event::Delete(_doc, text) => {
-                    this.remove_document(&text);
-                }
-                Event::Clear => {
-                    this.clear();
-                }
-            })
-            .await
-            .unwrap();
+            #[cfg(target_os = "wasi")]
+            {
+                self.apply_event(event);
+            }
+
+            #[cfg(not(target_os = "wasi"))]
+            {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || this.apply_event(event))
+                    .await
+                    .unwrap();
+            }
         }
     }
 }

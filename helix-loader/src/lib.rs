@@ -4,7 +4,8 @@ pub mod workspace_trust;
 
 use helix_stdx::{env::current_working_dir, path};
 
-use etcetera::base_strategy::{choose_base_strategy, BaseStrategy};
+#[cfg(not(target_os = "wasi"))]
+use etcetera::{base_strategy::choose_base_strategy, BaseStrategy};
 use std::path::{Path, PathBuf};
 
 pub const VERSION_AND_GIT_HASH: &str = env!("VERSION_AND_GIT_HASH");
@@ -15,6 +16,8 @@ static RUNTIME_DIRS: once_cell::sync::Lazy<Vec<PathBuf>> =
 static CONFIG_FILE: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
 
 static LOG_FILE: once_cell::sync::OnceCell<PathBuf> = once_cell::sync::OnceCell::new();
+
+const RT_DIR: &str = "runtime";
 
 pub fn initialize_config_file(specified_file: Option<PathBuf>) {
     let config_file = specified_file.unwrap_or_else(default_config_file);
@@ -40,7 +43,6 @@ pub fn initialize_log_file(specified_file: Option<PathBuf>) {
 ///
 /// Postcondition: returns at least two paths (they might not exist).
 fn prioritize_runtime_dirs() -> Vec<PathBuf> {
-    const RT_DIR: &str = "runtime";
     // Adding higher priority first
     let mut rt_dirs = Vec::new();
     if let Ok(dir) = std::env::var("CARGO_MANIFEST_DIR") {
@@ -68,13 +70,16 @@ fn prioritize_runtime_dirs() -> Vec<PathBuf> {
 
     // fallback to location of the executable being run
     // canonicalize the path in case the executable is symlinked
-    let exe_rt_dir = std::env::current_exe()
-        .ok()
+    if let Some(exe_rt_dir) = runtime_dir_near_exe(std::env::current_exe().ok()) {
+        rt_dirs.push(exe_rt_dir);
+    }
+    rt_dirs
+}
+
+fn runtime_dir_near_exe(exe_path: Option<PathBuf>) -> Option<PathBuf> {
+    exe_path
         .and_then(|path| std::fs::canonicalize(path).ok())
         .and_then(|path| path.parent().map(|path| path.to_path_buf().join(RT_DIR)))
-        .unwrap();
-    rt_dirs.push(exe_rt_dir);
-    rt_dirs
 }
 
 /// Runtime directories ordered from highest to lowest priority
@@ -117,6 +122,16 @@ pub fn runtime_file(rel_path: impl AsRef<Path>) -> PathBuf {
     })
 }
 
+#[cfg(target_os = "wasi")]
+pub fn config_dir() -> PathBuf {
+    let mut path = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/config"));
+    path.push("helix");
+    path
+}
+
+#[cfg(not(target_os = "wasi"))]
 pub fn config_dir() -> PathBuf {
     // TODO: allow env var override
     let strategy = choose_base_strategy().expect("Unable to find the config directory!");
@@ -125,6 +140,16 @@ pub fn config_dir() -> PathBuf {
     path
 }
 
+#[cfg(target_os = "wasi")]
+pub fn cache_dir() -> PathBuf {
+    let mut path = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/cache"));
+    path.push("helix");
+    path
+}
+
+#[cfg(not(target_os = "wasi"))]
 pub fn cache_dir() -> PathBuf {
     // TODO: allow env var override
     let strategy = choose_base_strategy().expect("Unable to find the cache directory!");
@@ -133,6 +158,16 @@ pub fn cache_dir() -> PathBuf {
     path
 }
 
+#[cfg(target_os = "wasi")]
+pub fn data_dir() -> PathBuf {
+    let mut path = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/tmp/data"));
+    path.push("helix");
+    path
+}
+
+#[cfg(not(target_os = "wasi"))]
 pub fn data_dir() -> PathBuf {
     let strategy = choose_base_strategy().expect("Unable to find the data directory!");
     let mut path = strategy.data_dir();
@@ -296,9 +331,9 @@ fn ensure_parent_dir(path: &Path) {
 
 #[cfg(test)]
 mod merge_toml_tests {
-    use std::str;
+    use std::{fs, str};
 
-    use super::merge_toml_values;
+    use super::{merge_toml_values, runtime_dir_near_exe, RT_DIR};
     use toml::Value;
 
     #[test]
@@ -364,5 +399,30 @@ mod merge_toml_tests {
                 .unwrap(),
             &vec![Value::String("lsp".into())]
         )
+    }
+
+    #[test]
+    fn runtime_dir_near_exe_returns_none_without_executable_path() {
+        assert_eq!(runtime_dir_near_exe(None), None);
+    }
+
+    #[test]
+    fn runtime_dir_near_exe_uses_runtime_sibling_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "helix-loader-runtime-dir-test-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("main")
+        ));
+        let bin_dir = root.join("bin");
+        let exe_path = bin_dir.join("hx");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(&exe_path, b"").unwrap();
+
+        let runtime_dir = runtime_dir_near_exe(Some(exe_path.clone()));
+        let expected_root = fs::canonicalize(&root).unwrap();
+        assert_eq!(runtime_dir, Some(expected_root.join("bin").join(RT_DIR)));
+
+        fs::remove_file(exe_path).ok();
+        fs::remove_dir_all(root).ok();
     }
 }

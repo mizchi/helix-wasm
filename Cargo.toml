@@ -67,3 +67,7 @@ repository = "https://github.com/helix-editor/helix"
 homepage = "https://helix-editor.com"
 license = "MPL-2.0"
 rust-version = "1.90"
+
+[patch.crates-io]
+tree-house-bindings = { path = "vendor/tree-house-bindings" }
+termina = { path = "vendor/termina" }

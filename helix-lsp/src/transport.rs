@@ -10,13 +10,24 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
-    process::{ChildStderr, ChildStdin, ChildStdout},
+    io::{
+        AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter,
+        Empty, Sink,
+    },
     sync::{
         mpsc::{unbounded_channel, Sender, UnboundedReceiver, UnboundedSender},
         Mutex, Notify,
     },
 };
+
+#[cfg(target_os = "wasi")]
+type ChildStdin = Sink;
+#[cfg(target_os = "wasi")]
+type ChildStdout = Empty;
+#[cfg(target_os = "wasi")]
+type ChildStderr = Empty;
+#[cfg(not(target_os = "wasi"))]
+use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
 #[derive(Debug)]
 pub enum Payload {

@@ -484,12 +484,20 @@ mod imp {
         }
     }
 
-    pub fn copy_metadata(from: &path, to: &Path) -> io::Result<()> {
+    pub fn copy_metadata(from: &Path, to: &Path) -> io::Result<()> {
         let meta = std::fs::metadata(from)?;
         let perms = meta.permissions();
         std::fs::set_permissions(to, perms)?;
 
         Ok(())
+    }
+
+    pub fn hardlink_count(p: &Path) -> std::io::Result<u64> {
+        std::fs::metadata(p)?;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "hardlink count is not supported on this platform",
+        ))
     }
 }
 

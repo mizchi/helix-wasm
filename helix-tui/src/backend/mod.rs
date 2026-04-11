@@ -14,6 +14,11 @@ mod termina;
 #[cfg(all(feature = "termina", not(windows)))]
 pub use self::termina::TerminaBackend;
 
+#[cfg(all(feature = "wasi", target_os = "wasi"))]
+mod wasi;
+#[cfg(all(feature = "wasi", target_os = "wasi"))]
+pub use self::wasi::WasiBackend;
+
 #[cfg(all(feature = "termina", windows))]
 mod crossterm;
 #[cfg(all(feature = "termina", windows))]

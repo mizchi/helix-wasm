@@ -39,24 +39,29 @@ use std::{
 #[cfg_attr(windows, allow(unused_imports))]
 use anyhow::{Context, Error};
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "wasi")))]
 use {signal_hook::consts::signal, signal_hook_tokio::Signals};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "wasi"))]
 type Signals = futures_util::stream::Empty<()>;
 
-#[cfg(all(not(windows), not(feature = "integration")))]
+#[cfg(all(unix, not(feature = "integration")))]
 use tui::backend::TerminaBackend;
 
 #[cfg(all(windows, not(feature = "integration")))]
 use tui::backend::CrosstermBackend;
 
+#[cfg(all(target_os = "wasi", not(feature = "integration")))]
+use tui::backend::WasiBackend;
+
 #[cfg(feature = "integration")]
 use tui::backend::TestBackend;
 
-#[cfg(all(not(windows), not(feature = "integration")))]
+#[cfg(all(unix, not(feature = "integration")))]
 type TerminalBackend = TerminaBackend;
 #[cfg(all(windows, not(feature = "integration")))]
 type TerminalBackend = CrosstermBackend<std::io::Stdout>;
+#[cfg(all(target_os = "wasi", not(feature = "integration")))]
+type TerminalBackend = WasiBackend;
 #[cfg(feature = "integration")]
 type TerminalBackend = TestBackend;
 
@@ -114,11 +119,14 @@ impl Application {
         theme_parent_dirs.extend(helix_loader::runtime_dirs().iter().cloned());
         let theme_loader = theme::Loader::new(&theme_parent_dirs);
 
-        #[cfg(all(not(windows), not(feature = "integration")))]
+        #[cfg(all(unix, not(feature = "integration")))]
         let backend = TerminaBackend::new((&config.editor).into())
             .context("failed to create terminal backend")?;
         #[cfg(all(windows, not(feature = "integration")))]
         let backend = CrosstermBackend::new(std::io::stdout(), (&config.editor).into());
+        #[cfg(all(target_os = "wasi", not(feature = "integration")))]
+        let backend = WasiBackend::new((&config.editor).into())
+            .context("failed to create terminal backend")?;
 
         #[cfg(feature = "integration")]
         let backend = TestBackend::new(120, 150);
@@ -231,7 +239,8 @@ impl Application {
             } else {
                 editor.new_file(Action::VerticalSplit);
             }
-        } else if stdin().is_terminal() || cfg!(feature = "integration") {
+        } else if cfg!(target_os = "wasi") || stdin().is_terminal() || cfg!(feature = "integration")
+        {
             editor.new_file(Action::VerticalSplit);
         } else {
             editor
@@ -239,9 +248,9 @@ impl Application {
                 .unwrap_or_else(|_| editor.new_file(Action::VerticalSplit));
         }
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "wasi"))]
         let signals = futures_util::stream::empty();
-        #[cfg(not(windows))]
+        #[cfg(all(not(windows), not(target_os = "wasi")))]
         let signals = Signals::new([
             signal::SIGTSTP,
             signal::SIGCONT,
@@ -311,6 +320,68 @@ impl Application {
         }
     }
 
+    #[cfg(all(target_os = "wasi", not(feature = "integration")))]
+    async fn drain_wasi_ready_work(&mut self) {
+        use futures_util::{FutureExt, StreamExt};
+
+        while let Ok(callback) = self.jobs.callbacks.try_recv() {
+            self.jobs.handle_callback(
+                &mut self.editor,
+                &mut self.compositor,
+                Ok(Some(callback)),
+            );
+            self.render().await;
+        }
+
+        while let Ok(msg) = self.jobs.status_messages.try_recv() {
+            let severity = match msg.severity {
+                helix_event::status::Severity::Hint => Severity::Hint,
+                helix_event::status::Severity::Info => Severity::Info,
+                helix_event::status::Severity::Warning => Severity::Warning,
+                helix_event::status::Severity::Error => Severity::Error,
+            };
+            self.editor.status_msg = Some((msg.message, severity));
+            helix_event::request_redraw();
+        }
+
+        while let Some(callback) = self.jobs.wait_futures.next().now_or_never().flatten() {
+            self.jobs
+                .handle_callback(&mut self.editor, &mut self.compositor, callback);
+            self.render().await;
+        }
+
+        while let Some(event) = self.editor.wait_event().now_or_never() {
+            self.handle_editor_event(event).await;
+        }
+    }
+
+    #[cfg(all(target_os = "wasi", not(feature = "integration")))]
+    pub async fn event_loop_until_idle<S>(&mut self, input_stream: &mut S) -> bool
+    where
+        S: Stream<Item = std::io::Result<TerminalEvent>> + Unpin,
+    {
+        use futures_util::StreamExt;
+
+        if self.editor.should_close() {
+            return false;
+        }
+
+        self.drain_wasi_ready_work().await;
+        if self.editor.should_close() {
+            return false;
+        }
+
+        match input_stream.next().await {
+            Some(event) => {
+                self.handle_terminal_events(event).await;
+                self.drain_wasi_ready_work().await;
+                !self.editor.should_close()
+            }
+            None => false,
+        }
+    }
+
+    #[cfg(any(not(target_os = "wasi"), feature = "integration"))]
     pub async fn event_loop_until_idle<S>(&mut self, input_stream: &mut S) -> bool
     where
         S: Stream<Item = std::io::Result<TerminalEvent>> + Unpin,
@@ -499,13 +570,13 @@ impl Application {
         let _ = editor.set_theme(theme);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "wasi"))]
     // no signal handling available on windows
     pub async fn handle_signals(&mut self, _signal: ()) -> bool {
         true
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "wasi")))]
     pub async fn handle_signals(&mut self, signal: i32) -> bool {
         match signal {
             signal::SIGTSTP => {
@@ -1259,7 +1330,7 @@ impl Application {
         self.terminal.restore()
     }
 
-    #[cfg(all(not(feature = "integration"), not(windows)))]
+    #[cfg(all(not(feature = "integration"), unix))]
     pub fn event_stream(&self) -> impl Stream<Item = std::io::Result<TerminalEvent>> + Unpin {
         use termina::{escape::csi, Terminal as _};
         let reader = self.terminal.backend().terminal().event_reader();
@@ -1271,6 +1342,11 @@ impl Application {
                     termina::Event::Csi(csi::Csi::Mode(csi::Mode::ReportTheme(_)))
                 )
         })
+    }
+
+    #[cfg(all(not(feature = "integration"), target_os = "wasi"))]
+    pub fn event_stream(&self) -> impl Stream<Item = std::io::Result<TerminalEvent>> + Unpin {
+        WasiEventStream::default()
     }
 
     #[cfg(all(not(feature = "integration"), windows))]
@@ -1354,5 +1430,67 @@ impl ui::menu::Item for lsp::MessageActionItem {
     type Data = ();
     fn format(&self, _data: &Self::Data) -> tui::widgets::Row<'_> {
         self.title.as_str().into()
+    }
+}
+
+#[cfg(all(not(feature = "integration"), target_os = "wasi"))]
+#[derive(Debug)]
+struct WasiEventStream {
+    stdin: std::io::Stdin,
+    parser: termina::Parser,
+    buffer: [u8; 64],
+    pending: std::collections::VecDeque<TerminalEvent>,
+}
+
+#[cfg(all(not(feature = "integration"), target_os = "wasi"))]
+impl Default for WasiEventStream {
+    fn default() -> Self {
+        Self {
+            stdin: std::io::stdin(),
+            parser: termina::Parser::default(),
+            buffer: [0u8; 64],
+            pending: std::collections::VecDeque::new(),
+        }
+    }
+}
+
+#[cfg(all(not(feature = "integration"), target_os = "wasi"))]
+impl Stream for WasiEventStream {
+    type Item = std::io::Result<TerminalEvent>;
+
+    fn poll_next(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        use std::io::Read as _;
+
+        let this = self.get_mut();
+
+        loop {
+            if let Some(event) = this.pending.pop_front() {
+                return std::task::Poll::Ready(Some(Ok(event)));
+            }
+
+            match this.stdin.read(&mut this.buffer) {
+                Ok(0) => return std::task::Poll::Ready(None),
+                Ok(read_count) => {
+                    this.parser
+                        .parse(&this.buffer[..read_count], read_count == this.buffer.len());
+                    while let Some(event) = this.parser.pop() {
+                        if !event.is_escape()
+                            || matches!(
+                                event,
+                                termina::Event::Csi(termina::escape::csi::Csi::Mode(
+                                    termina::escape::csi::Mode::ReportTheme(_)
+                                ))
+                            )
+                        {
+                            this.pending.push_back(event);
+                        }
+                    }
+                }
+                Err(err) => return std::task::Poll::Ready(Some(Err(err))),
+            }
+        }
     }
 }

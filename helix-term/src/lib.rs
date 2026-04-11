@@ -12,7 +12,7 @@ pub mod job;
 pub mod keymap;
 pub mod ui;
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "wasi")))]
 use std::env::var_os;
 
 use std::path::Path;
@@ -28,7 +28,12 @@ fn true_color() -> bool {
     true
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "wasi")]
+fn true_color() -> bool {
+    true
+}
+
+#[cfg(all(not(windows), not(target_os = "wasi")))]
 fn true_color() -> bool {
     if var_os("COLORTERM").is_some_and(|v| v == "truecolor" || v == "24bit")
         || var_os("WSL_DISTRO_NAME").is_some()
@@ -72,6 +77,7 @@ fn filter_picker_entry(entry: &DirEntry, root: &Path, dedup_symlinks: bool) -> b
 }
 
 /// Opens URL in external program.
+#[cfg(not(target_os = "wasi"))]
 fn open_external_url_callback(
     url: Url,
 ) -> impl Future<Output = Result<job::Callback, anyhow::Error>> + Send + 'static {
@@ -85,6 +91,17 @@ fn open_external_url_callback(
         }
         Ok(job::Callback::Editor(Box::new(move |editor| {
             editor.set_error("Opening URL in external program failed")
+        })))
+    }
+}
+
+#[cfg(target_os = "wasi")]
+fn open_external_url_callback(
+    _url: Url,
+) -> impl Future<Output = Result<job::Callback, anyhow::Error>> + Send + 'static {
+    async {
+        Ok(job::Callback::Editor(Box::new(|editor| {
+            editor.set_error("Opening external URLs is not supported on wasi")
         })))
     }
 }

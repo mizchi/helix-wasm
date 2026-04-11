@@ -33,12 +33,30 @@ fn setup_logging(verbosity: u64) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "wasi")]
+    let exit_code = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(main_impl())?;
+
+    #[cfg(not(target_os = "wasi"))]
     let exit_code = main_impl()?;
+
     std::process::exit(exit_code);
 }
 
+#[cfg(not(target_os = "wasi"))]
 #[tokio::main]
 async fn main_impl() -> Result<i32> {
+    async_main_impl().await
+}
+
+#[cfg(target_os = "wasi")]
+async fn main_impl() -> Result<i32> {
+    async_main_impl().await
+}
+
+async fn async_main_impl() -> Result<i32> {
     let args = Args::parse_args().context("could not parse arguments")?;
 
     helix_loader::initialize_config_file(args.config_file.clone());
@@ -154,7 +172,5 @@ FLAGS:
     let mut app = Application::new(args, config, lang_loader).context("unable to start Helix")?;
     let mut events = app.event_stream();
 
-    let exit_code = app.run(&mut events).await?;
-
-    Ok(exit_code)
+    app.run(&mut events).await
 }

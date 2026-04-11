@@ -6496,6 +6496,16 @@ async fn shell_impl_async(
     cmd: &str,
     input: Option<Rope>,
 ) -> anyhow::Result<Tendril> {
+    #[cfg(target_os = "wasi")]
+    {
+        let _ = shell;
+        let _ = cmd;
+        let _ = input;
+        bail!("Shell commands are not supported on wasi");
+    }
+
+    #[cfg(not(target_os = "wasi"))]
+    {
     use std::process::Stdio;
     use tokio::process::Command;
     ensure!(!shell.is_empty(), "No shell set");
@@ -6556,6 +6566,7 @@ async fn shell_impl_async(
     };
 
     Ok(Tendril::from(output))
+    }
 }
 
 fn shell(cx: &mut compositor::Context, cmd: &str, behavior: &ShellBehavior) {
@@ -6669,7 +6680,7 @@ fn shell_prompt_for_behavior(cx: &mut Context, prompt: Cow<'static, str>, behavi
 }
 
 fn suspend(_cx: &mut Context) {
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "wasi")))]
     {
         // SAFETY: These are calls to standard POSIX functions.
         // Unsafe is necessary since we are calling outside of Rust.

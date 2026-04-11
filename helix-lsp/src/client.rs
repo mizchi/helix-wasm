@@ -30,15 +30,23 @@ use std::{
     },
 };
 use std::{future::Future, sync::OnceLock};
-use std::{path::Path, process::Stdio};
+use std::path::Path;
+#[cfg(not(target_os = "wasi"))]
+use std::process::Stdio;
 use tokio::{
     io::{BufReader, BufWriter},
-    process::{Child, Command},
     sync::{
         mpsc::{channel, UnboundedReceiver, UnboundedSender},
         Notify, OnceCell,
     },
 };
+#[cfg(not(target_os = "wasi"))]
+use tokio::process::{Child, Command};
+
+#[cfg(target_os = "wasi")]
+type LspProcess = ();
+#[cfg(not(target_os = "wasi"))]
+type LspProcess = Child;
 
 fn workspace_for_uri(uri: lsp::Url) -> WorkspaceFolder {
     lsp::WorkspaceFolder {
@@ -55,7 +63,7 @@ fn workspace_for_uri(uri: lsp::Url) -> WorkspaceFolder {
 pub struct Client {
     id: LanguageServerId,
     name: String,
-    _process: Child,
+    _process: LspProcess,
     server_tx: UnboundedSender<Payload>,
     request_counter: AtomicU64,
     pub(crate) capabilities: OnceCell<lsp::ServerCapabilities>,
@@ -205,6 +213,7 @@ impl Client {
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    #[cfg(not(target_os = "wasi"))]
     pub fn start(
         cmd: &str,
         args: &[String],
@@ -267,6 +276,28 @@ impl Client {
         };
 
         Ok((client, server_rx, initialize_notify))
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    #[cfg(target_os = "wasi")]
+    pub fn start(
+        _cmd: &str,
+        _args: &[String],
+        _config: Option<Value>,
+        _server_environment: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>,
+        _root_path: PathBuf,
+        _root_uri: Option<lsp::Url>,
+        _id: LanguageServerId,
+        _name: String,
+        _req_timeout: u64,
+    ) -> Result<(
+        Self,
+        UnboundedReceiver<(LanguageServerId, Call)>,
+        Arc<Notify>,
+    )> {
+        Err(Error::Other(anyhow::anyhow!(
+            "Language servers are not supported on wasi"
+        )))
     }
 
     pub fn name(&self) -> &str {
